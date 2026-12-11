@@ -291,11 +291,11 @@ def test_a_long_trace_is_shortened_to_fit(tmp_path: Path) -> None:
     session = _forest(tmp_path)
     full = render_lineage([CLUSTER], session)
 
-    no_settings = render_lineage([CLUSTER], session, max_chars=len(full) - 1)
+    no_settings = render_lineage([CLUSTER], session, max_bytes=len(full) - 1)
     assert "params:" not in no_settings
     assert "Settings omitted to fit" in no_settings
 
-    tight = render_lineage([CLUSTER], session, max_chars=len(no_settings) - 1)
+    tight = render_lineage([CLUSTER], session, max_bytes=len(no_settings) - 1)
     assert len(tight) < len(no_settings)
     assert "left out to fit" in tight
     assert _step_lines(tight)[-1] == "3. cluster [30000000]"
@@ -334,3 +334,65 @@ def test_an_ambiguous_id_prefix_asks_for_more(tmp_path: Path) -> None:
     with pytest.raises(LineageTargetError, match="matches 2 steps; give more of the ID"):
         analysis.find("abcd1234")
     assert analysis.find("abcd1234-0000-0000-0000-000000000002") == second
+
+
+def test_a_path_given_as_an_argument_is_named_not_inferred(tmp_path: Path) -> None:
+    session = _forest(tmp_path)
+    figure = str(session / f"artifacts/capabilities/qc--{QC}/qc.png")
+    reader = "e0000000-0000-0000-0000-000000000000"
+    coder = "f0000000-0000-0000-0000-000000000000"
+    state = json.loads((session / "state.json").read_text())
+    state["artifacts"][reader] = {
+        **_step(reader, "read_image", 7, []),
+        "arguments": {"path": figure, "also": [f"artifacts/capabilities/qc--{QC}/qc.zarr"]},
+    }
+    state["artifacts"][coder] = {
+        **_step(coder, "code", 8, []),
+        "arguments": {"code": f'open("{figure}")'},
+    }
+
+    text = render_lineage([reader], session, state=state)
+    code = render_lineage([coder], session, state=state)
+
+    assert "   in: qc.png@20000000, qc.zarr@20000000\n" in text
+    assert "   in: qc.png@20000000 (read by its code)" in code
+
+
+def test_each_of_several_outputs_gets_its_own_place(tmp_path: Path) -> None:
+    session = _forest(tmp_path)
+
+    both = render_lineage([CLUSTER, ALT], session)
+    same = render_lineage([CLUSTER, REVIEW], session)
+
+    assert "Where each output was built (the active version is cluster [30000000]):" in both
+    assert f"- {CLUSTER}: the active dataset version" in both
+    assert f"- {ALT}: a version not on the active line" in both
+    assert "Built on the active dataset version, cluster [30000000]." in same
+
+
+def test_a_broken_link_pointing_outside_still_finds_its_step(tmp_path: Path) -> None:
+    session = _forest(tmp_path / "copy")
+    canonical = f"artifacts/capabilities/cluster--{CLUSTER}/clustered.zarr"
+    # A hand-made absolute link to nowhere, and one into the analysis's original location.
+    os.symlink(tmp_path / "gone" / "x.zarr", session / "data" / "indexed.zarr")
+    os.symlink(tmp_path / "original" / canonical, session / "data" / "original.zarr")
+    index = {"aliases": [{"view_path": "data/indexed.zarr", "canonical_path": canonical}]}
+    (session / "outputs.json").write_text(json.dumps(index))
+    analysis = AnalysisLineage(json.loads((session / "state.json").read_text()), session)
+
+    assert analysis.find("data/indexed.zarr") == CLUSTER
+    assert analysis.find("data/original.zarr") == CLUSTER
+
+
+def test_the_size_limit_counts_utf8_bytes(tmp_path: Path) -> None:
+    session = _forest(tmp_path)
+    state = json.loads((session / "state.json").read_text())
+    for record in state["artifacts"].values():
+        record["summary"] = "µ→✓ " * 30
+    full = render_lineage([CLUSTER], session, state=state)
+    limit = len(full) - 1  # fits in characters, not in bytes
+
+    text = render_lineage([CLUSTER], session, state=state, max_bytes=limit)
+
+    assert len(full) <= limit + 1 < len(full.encode("utf-8"))
+    assert len(text.encode("utf-8")) <= limit
