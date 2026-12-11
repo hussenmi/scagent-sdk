@@ -36,6 +36,7 @@ from scagent.server.executions import (
     declared_extensions,
     wants_tasks,
 )
+from scagent.state.trace import render_lineage
 
 SERVER_NAME = "scagent"
 log = logging.getLogger("scagent.server")
@@ -44,6 +45,8 @@ log = logging.getLogger("scagent.server")
 TASK_WAIT_SECONDS = float(os.environ.get("SCAGENT_TASK_WAIT_SECONDS", "5"))
 INLINE_WAIT_SECONDS = float(os.environ.get("SCAGENT_INLINE_WAIT_SECONDS", "45"))
 MAX_GET_EXECUTION_WAIT = 45
+# Inline results stay under 48 KiB; a longer trace drops settings, then its oldest steps.
+MAX_TRACE_CHARS = 40_000
 
 _NO_ARGUMENTS: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
 
@@ -104,6 +107,31 @@ def _analysis_tools(skill_names: list[str]) -> list[types.Tool]:
                 "continues earlier work instead of repeating completed steps."
             ),
             input_schema=_NO_ARGUMENTS,
+        ),
+        types.Tool(
+            name="trace_lineage",
+            description=(
+                "How outputs of the open analysis were made: every step from the source data to "
+                "them, oldest first, with each step's inputs, settings, skill and package "
+                "versions, and the QC reviews and decisions recorded on the way. Read-only. Use "
+                "it to explain a figure, table or dataset, or to write a methods section, instead "
+                "of reading result files."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Output files (as tool results or the analysis's figures/, data/, "
+                            "tables/ folders name them) or execution IDs. Omit to trace the "
+                            "active dataset version."
+                        ),
+                    }
+                },
+                "additionalProperties": False,
+            },
         ),
         types.Tool(
             name="read_skill",
@@ -298,6 +326,18 @@ class ScagentServer:
             return _text(catalog.open(str(arguments["analysis"])).handoff())
         if name == "get_analysis_state":
             return _text(catalog.current()[0].handoff())
+        if name == "trace_lineage":
+            session = catalog.current()[0]
+            state = session.store.state
+            targets = [str(item) for item in arguments.get("targets") or []]
+            return _text(
+                render_lineage(
+                    targets,
+                    session.directory,
+                    state={"artifacts": state.artifacts, "lineage": state.lineage},
+                    max_chars=MAX_TRACE_CHARS,
+                )
+            )
         if name == "read_skill":
             text, _mime = self.skills.read(
                 str(arguments["skill"]), str(arguments.get("path") or "SKILL.md")
