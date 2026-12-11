@@ -1,52 +1,30 @@
 # scagent
 
-Single-cell RNA-seq analysis for the agent you already use: Claude Code, Codex, OpenCode, or any
-other MCP client. scagent is an MCP server. Your agent decides what to do and explains it; scagent
-runs each step as a versioned, deterministic capability and keeps a durable record of the analysis.
-
-Every analysis is kept beside its data, in a `scagent/` folder next to the dataset: the events,
-the state, the graph of dataset versions, and every artifact and figure. Any conversation, in any
-client, can list it and pick it up where the last one stopped.
+Single-cell RNA-seq analysis for the agent you already use (Claude Code, Codex, OpenCode or any
+MCP client). Your agent decides and explains; scagent runs each step as tested, versioned code and
+keeps a record of the analysis in a `scagent/` folder beside your data.
 
 ## Get started
 
-scagent runs inside your agent: you add it once, and the agent starts it whenever it needs it.
-There is nothing to install by hand. You need [uv](https://docs.astral.sh/uv/), and
-[Pixi](https://pixi.sh) to build the scientific environments. scagent runs on Linux (x86-64 or ARM)
-and macOS 14+ on Apple silicon.
+You need [uv](https://docs.astral.sh/uv/) and [Pixi](https://pixi.sh), on Linux or macOS 14+
+(Apple silicon).
 
-**1. Add scagent to your agent.**
+**1. Add it to your agent.**
 
 ```bash
-# Claude Code
-claude mcp add --scope user scagent -- uvx sc-agent mcp
-
-# Codex
-codex mcp add scagent -- uvx sc-agent mcp
+claude mcp add --scope user scagent -- uvx sc-agent mcp   # Claude Code
+codex mcp add scagent -- uvx sc-agent mcp                 # Codex
 ```
 
 OpenCode, in `opencode.json`:
 
 ```json
-{
-  "mcp": {
-    "scagent": {
-      "type": "local",
-      "command": ["uvx", "sc-agent", "mcp"]
-    }
-  }
-}
+{ "mcp": { "scagent": { "type": "local", "command": ["uvx", "sc-agent", "mcp"] } } }
 ```
 
-Claude Code can also install it as a plugin, which adds a `/scagent:setup` command:
-
-```text
-/plugin install scagent --marketplace sail-mskcc/scagent
-```
-
-Codex asks you to approve each scagent call; to allow them all, add
-`default_tools_approval_mode = "approve"` under `[mcp_servers.scagent]` in `~/.codex/config.toml`.
-Desktop apps that do not read your shell's `PATH` need the full path to `uvx` (see `which uvx`).
+In Claude Code you can instead run `/plugin install scagent --marketplace sail-mskcc/scagent`. To
+stop Codex asking before each call, set `default_tools_approval_mode = "approve"` under
+`[mcp_servers.scagent]` in `~/.codex/config.toml`.
 
 **2. Set up the machine once.**
 
@@ -54,54 +32,31 @@ Desktop apps that do not read your shell's `PATH` need the full path to `uvx` (s
 uvx sc-agent setup
 ```
 
-This builds the scientific environments the machine can run (RAPIDS single-cell, scVI and
-CellBender where CUDA is available, the same steps on CPU otherwise) and checks each one. They take
-several GB in `~/.scagent/envs`; `--envs-dir` puts them elsewhere and `--dry-run` shows the plan
-first. If your group keeps a scagent site file on a shared cluster, `--site <site file>` uses its
-already-built environments and reference models instead, so nothing is built. Until setup has run,
-scagent still starts and tells your agent what is missing.
+This builds the scientific environments (GPU where CUDA is available, CPU otherwise) in
+`~/.scagent/envs`. Use `--dry-run` to see the plan, or `--site <file>` to use a group's shared
+environments.
 
-**3. Ask for an analysis of your data.**
+**3. Ask your agent to analyse a dataset.** Earlier analyses can be listed and reopened from any
+conversation.
 
-Start your agent anywhere and point it at a dataset. The analysis is kept in a `scagent/` folder
-beside that dataset; if the data folder is read-only, it goes in `~/.scagent/analyses` instead.
-Ask about earlier work and the agent lists every analysis scagent knows about and reopens one.
-
-On PyPI the package is called `sc-agent`; the command and everything else is `scagent`. The
-version comes from the command you gave your agent: `uvx sc-agent mcp` keeps the version `uvx`
-first fetched, `uvx sc-agent@latest mcp` checks for a newer release each time the agent starts it,
-and `uvx sc-agent@0.2.0 mcp` pins one release for a reproducible analysis. If you also want the
-`scagent` command in a terminal (to list analyses, for example), `uv tool install sc-agent` or
-`pip install sc-agent` puts it on your `PATH`.
+The package is `sc-agent` on PyPI; the command is `scagent`. Use `uvx sc-agent@latest mcp` to
+always get the newest release, or `uvx sc-agent@0.3.1 mcp` to pin one.
 
 ## What your agent gets
 
-- **Tools** for every analysis step (QC, normalization, PCA, clustering, scVI, CellBender,
-  doublets, CellTypist and SCimilarity annotation, figures, notebooks), plus tools to start, list
-  and reopen analyses and to switch between dataset versions.
-- **Skills**: the scientific guidance for each step, served through the MCP skills extension, as
-  `skill://` resources, and through a `read_skill` tool, so every client can read them.
-- **Long steps as tasks.** A step still running after a few seconds becomes an MCP task for clients
-  that support tasks (Claude Code does); other clients get an id to follow with `get_execution`.
-- **How each output was made.** `trace_lineage` lists every step from the source data to a figure,
-  table or dataset, with its settings, versions and the QC reviews and decisions along the way,
-  for explaining a result or writing methods.
-- **Floors.** A few consequential steps check recorded evidence first, for example CellBender
-  needs a validated raw droplet matrix, and refuse with the fix when it is missing.
+- Tools for each step: QC, normalization, PCA, clustering, scVI, CellBender, doublets,
+  CellTypist and SCimilarity annotation, figures and notebooks.
+- Scientific guidance for each step, as MCP skills or through `read_skill`.
+- `trace_lineage`, which shows how any figure, table or dataset was made, for explaining results
+  or writing methods.
+- Checks before consequential steps, which refuse with the fix when evidence is missing.
+- Long steps that run in the background.
 
-## Files on your machine
+## Files
 
-| Where | What |
-|---|---|
-| `scagent/` beside each dataset | its analyses: events, state, versions, artifacts, figures |
-| `~/.scagent/analyses.json` | where each analysis is, so earlier work can be found from anywhere |
-| `~/.scagent/analyses/` | analyses of data in read-only folders |
-| `~/.scagent/config.toml` | which environments `scagent setup` built, and machine settings |
-| `~/.scagent/.env` | optional secrets: `TAVILY_API_KEY` enables web research |
-| `~/.scagent/envs/` | the compute environments (or the `--envs-dir` you chose) |
-
-`SCAGENT_HOME` moves `~/.scagent`. `scagent serve` runs the same server over HTTP at
-`http://127.0.0.1:8765/mcp`.
+Analyses live in `scagent/` beside each dataset, or in `~/.scagent/analyses/` when the data
+folder is read-only. `~/.scagent` also holds the environments, `config.toml`, the analysis index,
+and an optional `.env` (`TAVILY_API_KEY` enables web research). Set `SCAGENT_HOME` to move it.
 
 ## Development
 
@@ -112,5 +67,4 @@ uv sync --all-extras
 .venv/bin/python -m pytest
 ```
 
-Skills live in `skills/`, one folder each with `SKILL.md`, `capability.yaml`, and scripts. The core
-in `src/scagent` names no skill; see `AGENTS.md` for the rules and checks.
+Each skill is a folder in `skills/`. See `AGENTS.md` for the rules and checks.
