@@ -46,7 +46,7 @@ TASK_WAIT_SECONDS = float(os.environ.get("SCAGENT_TASK_WAIT_SECONDS", "5"))
 INLINE_WAIT_SECONDS = float(os.environ.get("SCAGENT_INLINE_WAIT_SECONDS", "45"))
 MAX_GET_EXECUTION_WAIT = 45
 # Inline results stay under 48 KiB; a longer trace drops settings, then its oldest steps.
-MAX_TRACE_CHARS = 40_000
+MAX_TRACE_BYTES = 40_000
 
 _NO_ARGUMENTS: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
 
@@ -335,7 +335,7 @@ class ScagentServer:
                     targets,
                     session.directory,
                     state={"artifacts": state.artifacts, "lineage": state.lineage},
-                    max_chars=MAX_TRACE_CHARS,
+                    max_bytes=MAX_TRACE_BYTES,
                 )
             )
         if name == "read_skill":

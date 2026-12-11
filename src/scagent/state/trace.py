@@ -18,6 +18,7 @@ session; the server passes the open analysis's live state.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -39,6 +40,9 @@ ARTIFACT_PATH = re.compile(rf"{ARTIFACTS_ROOT}/{_STOP}+")
 VIEW_PATH = re.compile(
     rf"(?<![\w.-])(?:{'|'.join(map(re.escape, OUTPUT_DIRECTORIES))})/{_STOP}+"
 )
+# One path, absolute or relative, made only of characters paths use (no quotes, brackets or
+# spaces), so a line of code or a command is never mistaken for one.
+PATH_LIKE = re.compile(r"~?/?[\w.@+=,-]+(?:/[\w.@+=,-]*)*/?")
 SHORT_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{8}(?![0-9a-f])")
 MAX_PARAM_CHARS = 80
 MAX_PATH_CHARS = 4096
@@ -90,6 +94,7 @@ class Step:
 @dataclass
 class Trace:
     labels: list[str]  # what the heading calls the traced outputs
+    resolved: list[str]  # the step each label names
     order: list[str]
     evidence: dict[str, list[str]] = field(default_factory=dict)
 
@@ -109,6 +114,20 @@ def _strings(value: Any) -> Iterator[str]:
     elif isinstance(value, (list, tuple)):
         for item in value:
             yield from _strings(item)
+
+
+def _is_path(text: str) -> bool:
+    """Whether a whole argument value is one path (as opposed to code or a command)."""
+
+    if not text or len(text) > MAX_PATH_CHARS or any(c in text for c in "\n\r\0"):
+        return False
+    if "/" in text and PATH_LIKE.fullmatch(text):
+        return True
+    # An absolute path with spaces counts only if it exists, so a command is never one.
+    try:
+        return text.startswith(("/", "~")) and Path(text).expanduser().exists()
+    except OSError:
+        return False
 
 
 def _one_line(value: Any) -> str:
@@ -200,6 +219,8 @@ class AnalysisLineage:
 
         match = ARTIFACT_PATH.search(path)
         if path and len(path) <= MAX_PATH_CHARS and not any(c in path for c in "\n\r\0"):
+            lexical: Path | None
+            resolved: Path | None
             try:
                 candidate = Path(path).expanduser()
                 if not candidate.is_absolute():
@@ -207,10 +228,20 @@ class AnalysisLineage:
                     inside = self.session_dir / candidate
                     if inside.exists() or not candidate.exists():
                         candidate = inside
-                resolved = candidate.absolute().resolve().relative_to(self.session_dir)
-                return self.view_paths.get(resolved.as_posix(), resolved.as_posix())
+                lexical = Path(os.path.normpath(candidate.absolute()))
+                resolved = lexical.resolve()
             except (OSError, RuntimeError, ValueError):
-                pass
+                lexical = resolved = None
+            for found in (resolved, lexical):
+                if found is None or not found.is_relative_to(self.session_dir):
+                    continue
+                relative = found.relative_to(self.session_dir).as_posix()
+                if found is resolved or relative in self.view_paths:
+                    return self.view_paths.get(relative, relative)
+            # A link that points outside (a hand-made absolute link, or into the analysis's
+            # original location) still names an artifact by its tail.
+            if resolved is not None:
+                match = ARTIFACT_PATH.search(resolved.as_posix()) or match
         return match.group(0).rstrip("/.") if match else None
 
     def producer_of(self, path: str) -> str | None:
@@ -232,20 +263,23 @@ class AnalysisLineage:
 
         found: dict[str, Input] = {}
         for text in _strings(record.get("arguments")):
+            if _is_path(text):
+                # The argument is itself a path: a named input, never one inferred from code.
+                producer = self.producer_of(text)
+                if producer is not None and producer != own:
+                    relative = self.relative(text) or text
+                    found[relative] = Input(relative, producer)
+                elif producer is None and text.startswith(("/", "~")):
+                    if self.relative(text) is None:
+                        found.setdefault(text, Input(text))
+                continue
             candidates = [match.group(0) for match in ARTIFACT_PATH.finditer(text)]
             candidates += [match.group(0) for match in VIEW_PATH.finditer(text)]
-            if "\n" not in text and text.startswith(("/", "~")) and len(text) <= MAX_PATH_CHARS:
-                candidates.append(text)
             for candidate in candidates:
                 producer = self.producer_of(candidate)
-                if producer == own:
-                    continue
-                inferred = candidate != text
-                if producer is not None:
+                if producer is not None and producer != own:
                     relative = self.relative(candidate) or candidate
-                    found.setdefault(relative, Input(relative, producer, inferred))
-                elif not inferred and self.relative(candidate) is None:
-                    found.setdefault(candidate, Input(candidate))
+                    found.setdefault(relative, Input(relative, producer, inferred=True))
         return list(found.values())
 
     # --- steps -------------------------------------------------------------------------------
@@ -426,7 +460,9 @@ class AnalysisLineage:
             version = self.dataset_file(head)
             names, resolved = [f"the active dataset version ({Path(version).name})"], [head]
         order = self.upstream(resolved)
-        return Trace(labels=names, order=order, evidence=self.evidence_for(order))
+        return Trace(
+            labels=names, resolved=resolved, order=order, evidence=self.evidence_for(order)
+        )
 
     # --- rendering ---------------------------------------------------------------------------
 
@@ -555,26 +591,38 @@ class AnalysisLineage:
         return "\n".join(lines) + "\n"
 
     def _position(self, trace: Trace, head: str | None) -> list[str]:
-        """Whether the traced outputs belong to the dataset version the analysis is on now."""
+        """Whether each traced output belongs to the dataset version the analysis is on now."""
 
-        versions = [step_id for step_id in trace.order if step_id in self.versions]
-        if head is None or head not in self.steps or not versions:
+        if head is None or head not in self.steps:
             return [""]
-        current = f"{self.steps[head].tool} [{head[:8]}]"
         on_line = set(ancestry(self.lineage, head))
-        latest = versions[-1]
-        if latest == head:
-            note = f"Built on the active dataset version, {current}."
-        elif latest in on_line:
-            note = (
-                f"Built on an earlier version of the active line; the active version is {current}."
-            )
-        else:
-            note = (
-                f"Built on a version that is not on the active line (an alternative or abandoned "
-                f"branch); the active version is {current}."
-            )
-        return [note, ""]
+        places: dict[str, str] = {}
+        for label, step_id in zip(trace.labels, trace.resolved, strict=True):
+            versions = [item for item in self.upstream([step_id]) if item in self.versions]
+            if not versions:
+                continue
+            latest = versions[-1]
+            if latest == head:
+                places[label] = "the active dataset version"
+            elif latest in on_line:
+                places[label] = "an earlier version of the active line"
+            else:
+                places[label] = (
+                    "a version not on the active line (an alternative or abandoned branch)"
+                )
+        if not places:
+            return [""]
+        current = f"the active version is {self.steps[head].tool} [{head[:8]}]"
+        kinds = set(places.values())
+        if len(kinds) == 1 and len(places) == len(trace.labels):
+            (place,) = kinds
+            if place == "the active dataset version":
+                active = f"{self.steps[head].tool} [{head[:8]}]"
+                return [f"Built on the active dataset version, {active}.", ""]
+            return [f"Built on {place}; {current}.", ""]
+        lines = [f"Where each output was built ({current}):"]
+        lines += [f"- {label}: {place}" for label, place in places.items()]
+        return [*lines, ""]
 
 
 def render_lineage(
@@ -582,12 +630,13 @@ def render_lineage(
     session: Path | None = None,
     *,
     state: Mapping[str, Any] | None = None,
-    max_chars: int | None = None,
+    max_bytes: int | None = None,
 ) -> str:
     """Text trace of how ``targets`` were made (the active version when none are given).
 
     Without ``state`` the checkpoint is read from disk without opening the session. With
-    ``max_chars`` the per-step settings are dropped, and then the oldest steps elided, to fit.
+    ``max_bytes`` (UTF-8) the per-step settings are dropped, and then the oldest steps elided, to
+    fit.
     """
 
     if session is None:
@@ -602,13 +651,17 @@ def render_lineage(
     analysis = AnalysisLineage(state, session)
     trace = analysis.trace(list(targets))
     text = analysis.render(trace)
-    if max_chars is None or len(text) <= max_chars:
+
+    def fits(value: str) -> bool:
+        return max_bytes is None or len(value.encode("utf-8")) <= max_bytes
+
+    if fits(text):
         return text
     for skip in range(len(trace.order)):
         text = analysis.render(trace, settings=False, skip=skip)
-        if len(text) <= max_chars:
+        if fits(text):
             return text
-    return text[:max_chars]
+    return text.encode("utf-8")[: max_bytes or 0].decode("utf-8", errors="ignore")
 
 
 def find_session(target: str) -> Path:
