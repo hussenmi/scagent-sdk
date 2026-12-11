@@ -32,6 +32,7 @@ ANALYSIS_TOOLS = {
     "list_analyses",
     "open_analysis",
     "get_analysis_state",
+    "trace_lineage",
     "read_skill",
     "get_execution",
     "describe_host",
@@ -247,6 +248,35 @@ def test_capability_call_is_executed_and_committed(tmp_path: Path) -> None:
     assert envelope["scagent_execution_id"] in session.store.state.artifacts
     kinds = [event.kind for event in session.store.events()]
     assert kinds[-2:] == ["capability.result_staged", "capability.result_committed"]
+
+
+def test_trace_lineage_explains_the_open_analysis_without_changing_it(tmp_path: Path) -> None:
+    dataset = tmp_path / "sample.h5ad"
+    dataset.write_bytes(b"\x89HDF\r\n\x1a\n" + b"data")
+
+    async def body(client: Client) -> Any:
+        closed = await client.call_tool("trace_lineage", {})
+        await client.call_tool("start_analysis", _start("trace", tmp_path))
+        inspected = await client.call_tool(
+            "inspect_dataset", {"path": str(dataset), "hash_mode": "full"}
+        )
+        execution_id = json.loads(inspected.content[0].text)["scagent_execution_id"]
+        by_id = await client.call_tool("trace_lineage", {"targets": [execution_id]})
+        default = await client.call_tool("trace_lineage", {})
+        unknown = await client.call_tool("trace_lineage", {"targets": ["figures/none.png"]})
+        return closed, execution_id, by_id, default, unknown
+
+    closed, execution_id, by_id, default, unknown = _run(tmp_path / "sessions", body)
+
+    assert closed.is_error
+    assert not by_id.is_error, _text(by_id)
+    assert f"1. inspect_dataset [{execution_id[:8]}]" in _text(by_id)
+    assert f"Source data: {dataset}" in _text(by_id)
+    # Nothing has made a dataset version yet, so there is no default to trace.
+    assert default.is_error and "no dataset version yet" in _text(default)
+    assert unknown.is_error and "is not a step or file" in _text(unknown)
+    kinds = [event.kind for event in _only_session(tmp_path).store.events()]
+    assert kinds[-1] == "capability.result_committed"
 
 
 def test_declared_floor_refuses_the_call_and_commits_nothing(tmp_path: Path) -> None:

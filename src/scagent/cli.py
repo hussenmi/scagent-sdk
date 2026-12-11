@@ -120,7 +120,13 @@ def _cmd_session_show(args: argparse.Namespace) -> int:
 
 
 def _cmd_session_lineage(args: argparse.Namespace) -> int:
-    session = Path(args.session).expanduser() if args.session else None
+    session: Path | None = None
+    if args.session:
+        folder = Path(args.session).expanduser()
+        is_folder = (folder / "state.json").is_file()
+        session = folder if is_folder else _analysis_folder(args, args.session)
+    elif not args.targets:
+        raise ScagentError("name an output to trace, or pass --session to trace the active version")
     print(render_lineage(args.targets, session), end="")
     return 0
 
@@ -368,16 +374,19 @@ def _parser() -> argparse.ArgumentParser:
     show.set_defaults(handler=_cmd_session_show)
 
     lineage = actions.add_parser(
-        "lineage", help="trace how session outputs were made, step by step (read-only)"
+        "lineage", help="trace how analysis outputs were made, step by step (read-only)"
     )
     lineage.add_argument(
         "targets",
-        nargs="+",
-        help="artifact file, figures/ or code/ file, or execution ID",
+        nargs="*",
+        help="output file (figures/, data/, tables/, ... or artifacts/) or execution ID; "
+        "omit to trace the analysis's active dataset version",
     )
     lineage.add_argument(
-        "--session", help="session directory (default: the folder above the first target)"
+        "--session",
+        help="analysis folder or ID (default: the analysis folder above the first target)",
     )
+    _add_sessions_root(lineage)
     lineage.set_defaults(handler=_cmd_session_lineage)
 
     storage = actions.add_parser(
