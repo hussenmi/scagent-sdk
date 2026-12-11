@@ -37,7 +37,7 @@ def test_cli_lists_and_validates_capabilities(capsys) -> None:
     readiness = validation.pop("readiness")
     assert validation == {
         "executable_skills": 23,
-        "skills": 24,
+        "skills": 25,
         "skills_root": str(skills_root.resolve()),
         "status": "pass",
         "tools": 53,

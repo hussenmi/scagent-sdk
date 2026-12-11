@@ -45,8 +45,11 @@ def test_registry_discovers_and_loads_executable_project_skill() -> None:
     assert tool.name == "inspect_dataset"
     assert callable(package.load_handler(tool))
     skills = CapabilityRegistry(root).skills()
-    assert len(skills) == 24
-    assert {skill.name for skill in skills if not skill.executable} == {"orchestrate-single-cell"}
+    assert len(skills) == 25
+    assert {skill.name for skill in skills if not skill.executable} == {
+        "orchestrate-single-cell",
+        "write-methods",
+    }
 
 
 def test_every_transforming_tool_exposes_the_executor_owned_adoption_control() -> None:
