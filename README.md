@@ -83,6 +83,9 @@ and `uvx sc-agent@0.2.0 mcp` pins one release for a reproducible analysis. If yo
   `skill://` resources, and through a `read_skill` tool, so every client can read them.
 - **Long steps as tasks.** A step still running after a few seconds becomes an MCP task for clients
   that support tasks (Claude Code does); other clients get an id to follow with `get_execution`.
+- **How each output was made.** `trace_lineage` lists every step from the source data to a figure,
+  table or dataset, with its settings, versions and the QC reviews and decisions along the way,
+  for explaining a result or writing methods.
 - **Floors.** A few consequential steps check recorded evidence first, for example CellBender
   needs a validated raw droplet matrix, and refuse with the fix when it is missing.
 
